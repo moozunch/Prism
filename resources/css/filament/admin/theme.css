@@ -2,3 +2,8 @@
 
 @source '../../../../app/Filament/**/*';
 @source '../../../../resources/views/filament/**/*';
+
+.fi-simple-page-content {
+    position: relative;
+    padding-top: 3.0rem;
+}

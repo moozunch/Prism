@@ -60,7 +60,7 @@ class AdminPanelProvider extends PanelProvider
             ->authMiddleware([
                 Authenticate::class,
             ])
-            ->passwordReset()
+            ->passwordReset(\App\Filament\Pages\Auth\RequestPasswordReset::class)
             ->emailVerification()
             ->profile()
             ->viteTheme('resources/css/filament/admin/theme.css');
