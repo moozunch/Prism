@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Projects\Pages;
 
 use App\Filament\Resources\Projects\ProjectResource;
 use Filament\Resources\Pages\CreateRecord;
+use Filament\Actions\Action;
 
 class CreateProject extends CreateRecord
 {
@@ -31,5 +32,10 @@ class CreateProject extends CreateRecord
         if (auth()->check()) {
             $this->record->members()->syncWithoutDetaching(auth()->id());
         }
+    }
+    protected function getCancelFormAction(): Action
+    {
+        return parent::getCancelFormAction()
+            ->color('danger');
     }
 }
