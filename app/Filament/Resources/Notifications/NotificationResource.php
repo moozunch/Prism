@@ -57,20 +57,29 @@ class NotificationResource extends Resource
                     
                 TextColumn::make('message')
                     ->limit(50)
-                    ->weight(fn (Notification $record) => $record->isUnread() ? 'bold' : 'normal'),
+                    ->weight(fn (Notification $record) => $record->isUnread() ? 'bold' : 'normal')
+                    ->searchable(),
 
                 TextColumn::make('ticket.name')
                     ->label('Task')
                     ->badge()
                     ->color('primary')
-                    ->searchable()
+                    ->searchable(query: fn (Builder $query, string $search) =>
+                        $query->whereHas('ticket', fn (Builder $ticketQuery) =>
+                            $ticketQuery->where('name', 'like', "%{$search}%")
+                        )
+                    )
                     ->placeholder('N/A'),
                     
                 TextColumn::make('ticket.project.name')
                     ->label('Project')
                     ->badge()
                     ->color('success')
-                    ->searchable()
+                    ->searchable(query: fn (Builder $query, string $search) =>
+                        $query->whereHas('ticket.project', fn (Builder $projectQuery) =>
+                            $projectQuery->where('name', 'like', "%{$search}%")
+                        )
+                    )
                     ->placeholder('N/A'),
                     
                 TextColumn::make('created_at')

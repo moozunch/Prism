@@ -16,32 +16,27 @@ class ListNotifications extends ListRecords
     public function getTabs(): array
     {
         $tabs = [];
-        
         if (auth()->user()->hasRole('super_admin')) {
             $tabs['all_notifications'] = Tab::make('All Notifications')
                 ->modifyQueryUsing(fn (Builder $query) => $query->with(['user', 'ticket.project']))
-                ->badge(Notification::count())
+                ->badge(fn () => Notification::count())
                 ->badgeColor('primary');
         }
-        
         $tabs['all'] = Tab::make(auth()->user()->hasRole('super_admin') ? 'My Notifications' : 'All')
             ->modifyQueryUsing(fn (Builder $query) => $query->where('user_id', auth()->id()))
-            ->badge(Notification::where('user_id', auth()->id())->count());
-            
+            ->badge(fn () => Notification::where('user_id', auth()->id())->count());
         $tabs['unread'] = Tab::make('Unread')
-            ->modifyQueryUsing(fn (Builder $query) => 
+            ->modifyQueryUsing(fn (Builder $query) =>
                 $query->where('user_id', auth()->id())->unread()
             )
-            ->badge(Notification::where('user_id', auth()->id())->unread()->count())
+            ->badge(fn () => Notification::where('user_id', auth()->id())->unread()->count())
             ->badgeColor('danger');
-            
         $tabs['read'] = Tab::make('Read')
-            ->modifyQueryUsing(fn (Builder $query) => 
+            ->modifyQueryUsing(fn (Builder $query) =>
                 $query->where('user_id', auth()->id())->read()
             )
-            ->badge(Notification::where('user_id', auth()->id())->read()->count())
+            ->badge(fn () => Notification::where('user_id', auth()->id())->read()->count())
             ->badgeColor('success');
-            
         return $tabs;
     }
 }
