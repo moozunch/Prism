@@ -20,10 +20,7 @@ class RecentActivityTable extends BaseWidget
 
     protected static ?string $heading = 'Recent Activities';
     
-    protected int | string | array $columnSpan = [
-        'md' => 2,
-        'xl' => 1,
-    ];
+    protected int | string | array $columnSpan = 'full';
     
     protected static ?int $sort = 7;
 
