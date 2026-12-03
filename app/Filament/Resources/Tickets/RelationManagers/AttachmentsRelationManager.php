@@ -18,6 +18,7 @@ use Filament\Tables\Table;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Throwable;
 
@@ -78,7 +79,8 @@ class AttachmentsRelationManager extends RelationManager
                     ->mutateDataUsing(
                         function (
                             array $data,
-                            RelationManager $livewire
+                            RelationManager $livewire,
+                            CreateAction $action
                         ): array {
                             $filePath = $data['file_path'] ?? null;
 
@@ -110,6 +112,7 @@ class AttachmentsRelationManager extends RelationManager
                             $data['file_name'] = basename($filePath);
                             $data['user_id'] = Auth::id();
 
+                            // Keep local storage behavior when Drive is disabled.
                             if (
                                 !config(
                                     'services.google.drive.enabled',
@@ -129,13 +132,70 @@ class AttachmentsRelationManager extends RelationManager
                                 );
                             }
 
-                            $uploaded = app(
-                                GoogleDriveService::class
-                            )->uploadAttachment(
-                                $filePath,
-                                $originalName,
-                                $ticket
-                            );
+                            try {
+                                $uploaded = app(
+                                    GoogleDriveService::class
+                                )->uploadAttachment(
+                                    $filePath,
+                                    $originalName,
+                                    $ticket
+                                );
+                            } catch (Throwable $exception) {
+                                // Clean up the temporary local file.
+                                try {
+                                    $disk = Storage::disk('attachments');
+
+                                    if (
+                                        $disk->exists($filePath)
+                                        && !$disk->delete($filePath)
+                                    ) {
+                                        Log::warning(
+                                            'Failed to clean up staged attachment.',
+                                            [
+                                                'ticket_id' => $ticket->id,
+                                            ]
+                                        );
+                                    }
+                                } catch (Throwable $cleanupException) {
+                                    Log::warning(
+                                        'Attachment staging cleanup failed.',
+                                        [
+                                            'ticket_id' => $ticket->id,
+                                            'exception_type' => get_class(
+                                                $cleanupException
+                                            ),
+                                        ]
+                                    );
+                                }
+
+                                Log::warning(
+                                    'Google Drive attachment upload failed.',
+                                    [
+                                        'ticket_id' => $ticket->id,
+                                        'exception_type' => get_class(
+                                            $exception
+                                        ),
+                                    ]
+                                );
+
+                                Notification::make()
+                                    ->danger()
+                                    ->title('Unable to upload attachment')
+                                    ->body(
+                                        'Google Drive could not upload this file. '
+                                        . 'Please check your Google connection '
+                                        . 'and try again.'
+                                    )
+                                    ->persistent()
+                                    ->send();
+
+                                // Stop the CreateAction before an attachment
+                                // record can be created with incomplete data.
+                                $action->halt();
+
+                                // Fallback for static analysis.
+                                return $data;
+                            }
 
                             $data['storage_provider'] = 'google_drive';
 
