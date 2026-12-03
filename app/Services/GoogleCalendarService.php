@@ -6,7 +6,6 @@ use App\Models\GoogleCalendarEvent;
 use App\Models\GoogleConnection;
 use App\Models\Ticket;
 use App\Models\User;
-use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -116,19 +115,6 @@ class GoogleCalendarService
             );
         }
 
-        if (!in_array(
-            self::CALENDAR_SCOPE,
-            $connection->scopes ?? [],
-            true
-        )) {
-            Log::warning(
-                'Calendar sync skipped: missing Google scope.',
-                ['ticket_id' => $task->id]
-            );
-
-            return null;
-        }
-
         $calendarEvent = null;
 
         try {
@@ -183,17 +169,6 @@ class GoogleCalendarService
                 return null;
             }
 
-            $accessToken = $this->getAccessToken($connection);
-
-            if (!$accessToken) {
-                Log::warning(
-                    'Calendar sync skipped: access token unavailable.',
-                    ['ticket_id' => $task->id]
-                );
-
-                return null;
-            }
-
             $calendarId = (string) config(
                 'services.google.calendar.calendar_id',
                 'primary'
@@ -203,6 +178,11 @@ class GoogleCalendarService
                 $calendarId = 'primary';
             }
 
+            /*
+             * Create or retrieve the local event record BEFORE
+             * attempting token refresh. This ensures that OAuth
+             * failures can be recorded as failed.
+             */
             $calendarEvent = GoogleCalendarEvent::firstOrCreate(
                 [
                     'ticket_id' => $task->id,
@@ -214,6 +194,7 @@ class GoogleCalendarService
                 ]
             );
 
+            // Existing events must retain their original organizer.
             if (
                 (int) $calendarEvent->google_connection_id
                 !== (int) $connection->id
@@ -221,6 +202,46 @@ class GoogleCalendarService
                 Log::warning(
                     'Calendar sync skipped: organizer mismatch.',
                     ['ticket_id' => $task->id]
+                );
+
+                return null;
+            }
+
+            // Validate Calendar permission.
+            if (!in_array(
+                self::CALENDAR_SCOPE,
+                $connection->scopes ?? [],
+                true
+            )) {
+                $calendarEvent->update([
+                    'sync_status' => 'failed',
+                ]);
+
+                Log::warning(
+                    'Calendar sync failed: missing Google scope.',
+                    [
+                        'ticket_id' => $task->id,
+                        'user_id' => $connection->user_id,
+                    ]
+                );
+
+                return null;
+            }
+
+            // Obtain a valid access token.
+            $accessToken = $this->getAccessToken($connection);
+
+            if (!$accessToken) {
+                $calendarEvent->update([
+                    'sync_status' => 'failed',
+                ]);
+
+                Log::warning(
+                    'Calendar sync failed: access token unavailable.',
+                    [
+                        'ticket_id' => $task->id,
+                        'user_id' => $connection->user_id,
+                    ]
                 );
 
                 return null;
@@ -335,6 +356,11 @@ class GoogleCalendarService
                     'sync_status' => 'failed',
                 ]);
 
+                Log::warning(
+                    'Google Calendar returned an invalid event response.',
+                    ['ticket_id' => $task->id]
+                );
+
                 return null;
             }
 
@@ -347,8 +373,23 @@ class GoogleCalendarService
             return $event;
 
         } catch (Throwable $exception) {
-            if ($exception instanceof ConnectionException) {
-                $calendarEvent?->update(['sync_status' => 'failed']);
+            // Record the failure whenever a local event record exists.
+            if ($calendarEvent) {
+                try {
+                    $calendarEvent->update([
+                        'sync_status' => 'failed',
+                    ]);
+                } catch (Throwable $statusException) {
+                    Log::error(
+                        'Unable to update Calendar sync failure status.',
+                        [
+                            'ticket_id' => $task->id,
+                            'exception_type' => get_class(
+                                $statusException
+                            ),
+                        ]
+                    );
+                }
             }
 
             Log::error(
@@ -395,6 +436,15 @@ class GoogleCalendarService
             $connection->scopes ?? [],
             true
         )) {
+            $savedEvent->update([
+                'sync_status' => 'failed',
+            ]);
+
+            Log::warning(
+                'Calendar cancellation failed: missing Google scope.',
+                ['ticket_id' => $task->id]
+            );
+
             return null;
         }
 
@@ -455,6 +505,22 @@ class GoogleCalendarService
             ];
 
         } catch (Throwable $exception) {
+            try {
+                $savedEvent->update([
+                    'sync_status' => 'failed',
+                ]);
+            } catch (Throwable $statusException) {
+                Log::error(
+                    'Unable to update Calendar cancellation failure status.',
+                    [
+                        'ticket_id' => $task->id,
+                        'exception_type' => get_class(
+                            $statusException
+                        ),
+                    ]
+                );
+            }
+
             Log::error(
                 'Google Calendar cancellation exception.',
                 [
@@ -534,6 +600,11 @@ class GoogleCalendarService
         }
 
         if (!$connection->refresh_token) {
+            Log::warning(
+                'Google Calendar refresh token is unavailable.',
+                ['user_id' => $connection->user_id]
+            );
+
             return null;
         }
 
@@ -553,11 +624,20 @@ class GoogleCalendarService
             ]);
 
         if (!$response->successful()) {
+            $error = $response->json('error');
+            $description = $response->json('error_description');
+
             Log::warning(
-                'Google token refresh failed.',
+                'Google Calendar token refresh failed.',
                 [
                     'user_id' => $connection->user_id,
                     'status' => $response->status(),
+                    'error' => is_string($error)
+                        ? $error
+                        : 'unknown_error',
+                    'error_description' => is_string($description)
+                        ? $description
+                        : 'No description provided.',
                 ]
             );
 
@@ -573,6 +653,11 @@ class GoogleCalendarService
             !is_numeric($expiresIn) ||
             (int) $expiresIn <= 0
         ) {
+            Log::warning(
+                'Google Calendar returned an invalid token response.',
+                ['user_id' => $connection->user_id]
+            );
+
             return null;
         }
 
@@ -582,6 +667,8 @@ class GoogleCalendarService
             (int) $expiresIn
         );
 
+        // Google may omit refresh_token during token rotation.
+        // Preserve the existing refresh token in that case.
         $newRefreshToken = $response->json('refresh_token');
 
         if (
